@@ -79,6 +79,7 @@
       font-size: 2.5rem;
       font-weight: 700;
       background: linear-gradient(135deg, #10b981, #06b6d4);
+      background-clip: text;
       -webkit-background-clip: text;
       -webkit-text-fill-color: transparent;
       letter-spacing: -0.025em;
@@ -168,6 +169,16 @@
     .messages-list::-webkit-scrollbar-thumb {
       background-color: rgba(255, 255, 255, 0.1);
       border-radius: 4px;
+    }
+
+    .history-banner {
+      margin: 0 1.5rem 1rem;
+      padding: 0.75rem 1rem;
+      border: 1px solid rgba(16, 185, 129, 0.2);
+      border-radius: 0.85rem;
+      background: rgba(15, 23, 42, 0.45);
+      color: var(--text-secondary);
+      font-size: 0.9rem;
     }
 
     /* Message Bubbles */
@@ -565,7 +576,7 @@
             <li>Assists only with MBBS, Nursing, and NCLEX study curricula.</li>
             <li>Strictly filters out non-medical topics (programming, jokes, hobbies).</li>
             <li>Supports reading documents (PDF, DOCX, TXT) and vision parsing (PNG, JPG) for clinical cases.</li>
-            <li>Clears all context and conversation logs immediately upon reload or disconnect.</li>
+            <li>Reloads the saved conversation history whenever you return in the same account or browser session.</li>
           </ul>
         </div>
       </div>
@@ -598,12 +609,20 @@
     const voiceStatusValue = document.getElementById('voice-status-value');
     const voiceStatusIndicator = document.getElementById('voice-status-indicator');
     const voiceErrorDiv = document.getElementById('voice-error');
+    const tutorLogKey = 'mytutor_chat_log_v1';
+    let currentAssistantStreamText = '';
 
+    // function getBackendBaseUrl() {
+    //   return 'http://127.0.0.1:8000';
+    // }
+    function getBackendBaseUrl() {
+        return 'https://stemrn.softvencealpha.com';
+      }
     // Init Websocket connection
     function connectWebSocket() {
       setChatStatus('connecting');
-      const wsHost = window.location.hostname || 'localhost';
-      const wsUrl = `wss://stemrn.softvencealpha.com/ws/tutor/chat/`;
+      const backendBaseUrl = getBackendBaseUrl();
+      const wsUrl = backendBaseUrl.replace(/^http/, 'ws') + '/ws/tutor/chat/';
       console.log('Connecting to WebSocket:', wsUrl);
 
       ws = new WebSocket(wsUrl);
@@ -627,19 +646,28 @@
         try {
           const payload = JSON.parse(event.data);
           switch (payload.type) {
+            case 'chat_history':
+              renderHistory(payload.messages || []);
+              break;
             case 'chat_start':
               // Create a placeholder message bubble for the incoming stream
+              currentAssistantStreamText = '';
               createStreamingBubble();
               break;
             case 'chat_chunk':
               if (streamingElement) {
                 streamingElement.innerText += payload.text;
+                currentAssistantStreamText += payload.text;
                 // Scroll to bottom
                 messagesList.scrollTop = messagesList.scrollHeight;
               }
               break;
             case 'chat_done':
               finalizeStreamingBubble();
+              if (currentAssistantStreamText.trim()) {
+                addLocalChatLogEntry('assistant', currentAssistantStreamText);
+              }
+              currentAssistantStreamText = '';
               break;
             case 'chat_error':
               alert(`AI Error: ${payload.error}`);
@@ -689,6 +717,109 @@
 
       // Scroll to bottom
       messagesList.scrollTop = messagesList.scrollHeight;
+    }
+
+    function readLocalChatLog() {
+      try {
+        const raw = localStorage.getItem(tutorLogKey);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed : [];
+      } catch (error) {
+        console.warn('Could not read local tutor chat log:', error);
+        return [];
+      }
+    }
+
+    function writeLocalChatLog(messages) {
+      try {
+        localStorage.setItem(tutorLogKey, JSON.stringify(messages));
+      } catch (error) {
+        console.warn('Could not save local tutor chat log:', error);
+      }
+    }
+
+    function addLocalChatLogEntry(role, content) {
+      const messages = readLocalChatLog();
+      messages.push({
+        role,
+        content,
+        created_at: new Date().toISOString(),
+      });
+      writeLocalChatLog(messages);
+    }
+
+    function loadLocalChatHistory() {
+      renderHistory(readLocalChatLog());
+    }
+
+    function clearLocalChatHistory() {
+      try {
+        localStorage.removeItem(tutorLogKey);
+      } catch (error) {
+        console.warn('Could not clear local tutor chat log:', error);
+      }
+    }
+
+    function normalizeMessageContent(content) {
+      if (Array.isArray(content)) {
+        return content
+          .map((block) => {
+            if (block && typeof block === 'object' && block.type === 'text') {
+              return block.text || '';
+            }
+            if (block && typeof block === 'object' && block.type === 'image_url') {
+              return '[Image attachment]';
+            }
+            return '';
+          })
+          .filter(Boolean)
+          .join('\n') || '[Attachment]';
+      }
+
+      return content || '';
+    }
+
+    function renderHistory(messages) {
+      const localMessages = readLocalChatLog();
+      const incomingMessages = Array.isArray(messages) ? messages : [];
+      const mergedMessages = [];
+      const seenKeys = new Set();
+
+      const pushMessage = (message) => {
+        if (!message) return;
+
+        const role = message.role === 'user' ? 'user' : 'assistant';
+        const content = normalizeMessageContent(message.content);
+        const createdAt = message.created_at || '';
+        const key = `${role}|${content}|${createdAt}`;
+
+        if (seenKeys.has(key)) {
+          return;
+        }
+
+        seenKeys.add(key);
+        mergedMessages.push({
+          role,
+          content,
+          created_at: createdAt,
+        });
+      };
+
+      localMessages.forEach(pushMessage);
+      incomingMessages.forEach(pushMessage);
+
+      messagesList.innerHTML = '';
+
+      if (!mergedMessages.length) {
+        appendMessage('assistant', 'Your saved conversation will appear here the next time you return.');
+        return;
+      }
+
+      mergedMessages.forEach((message) => {
+        appendMessage(message.role, message.content);
+      });
+
+      writeLocalChatLog(mergedMessages);
     }
 
     function createStreamingBubble() {
@@ -755,6 +886,7 @@
         localMsgText += `\n[Attached File: ${attachedFile.name}]`;
       }
       appendMessage('user', localMsgText);
+      addLocalChatLogEntry('user', localMsgText);
 
       // Clear input and files
       textInput.value = '';
@@ -850,8 +982,7 @@
       setVoiceStatus('requesting');
 
       try {
-        const host = window.location.hostname || 'localhost';
-        const sessionUrl = `https://stemrn.softvencealpha.com/api/tutor/voice/session/`;
+        const sessionUrl = `${getBackendBaseUrl()}/api/tutor/voice/session/`;
 
         console.log('Requesting WebRTC session ephemeral key from:', sessionUrl);
         const response = await fetch(sessionUrl, {
@@ -963,8 +1094,10 @@
 
     // Run connection on load
     window.addEventListener('load', () => {
+      loadLocalChatHistory();
       connectWebSocket();
     });
+
   </script>
 </body>
 
